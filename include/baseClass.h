@@ -344,6 +344,10 @@ public:
     int X_len{};                         ///< X length
     Plaintext X_plain, fx_plain;        ///< Plaintext X and fx
     vector<double> temVec;               ///< Temporary vector
+    
+    uint64_t yusNonce{};                        ///< YuS nonce for this share
+    vector<Ciphertext> encShare;                ///< FHE encrypted share content (YuS mode)
+    int blockIndex{};                           ///< Position in batch processing
 };
 
 /**

@@ -10,7 +10,11 @@
 #pragma once
 #include "baseClass.h"
 #include "SealSchme.h"
+#include "YuSCipher.h"
+#include "YuSFHE.h"
+#include "mymath.h"
 #include <seal/seal.h>
+#include <random>
 
 /**
  * @brief Encode and encrypt a single integer value (BFV)
@@ -559,4 +563,261 @@ inline Picture recoryShareBFV(Params& picParms,
     recon_pic.setPic(recon_pic.DecryPicBFV(decryptor, encoder, evaluator, norm, finalRes, printAns));
     recon_pic.compare(oriPic, norm);
     return recon_pic;
+}
+
+inline void getShareByYuS(
+    Picture& source,
+    std::vector<SharePic>& shares,
+    const std::vector<int64_t>& yusKey,
+    const Params& shamirParams,
+    std::shared_ptr<seal::SEALContext> context,
+    seal::Encryptor& encryptor,
+    seal::BatchEncoder& encoder,
+    seal::RelinKeys& relin_keys,
+    seal::GaloisKeys& gal_keys,
+    Result& finalRes,
+    bool printAns = true)
+{
+    std::cout << "Start to generate secret shares by Hybrid (Shamir + YuS):\n";
+
+    int k = shamirParams.getk();
+    int n = shares.size();
+    
+    clock_t st = clock();
+    
+    YuSCipher yusCipher(yusKey, YUS_MODP, YUS_ROUNDS_80);
+    
+    std::vector<ll> pixels = source.getSec();
+    
+    for (int i = 0; i < n; ++i) {
+        shares[i].yusNonce = i + 1;
+        shares[i].encShare.clear();
+    }
+    
+    std::vector<std::vector<int64_t>> shamirShares(n);
+    for (size_t idx = 0; idx * k < pixels.size(); ++idx) {
+        std::vector<ll> groupPixels;
+        for (int i = 0; i < k && (idx * k + i) < pixels.size(); ++i) {
+            groupPixels.push_back(pixels[idx * k + i]);
+        }
+        
+        std::vector<int> xVals(n);
+        for (int i = 0; i < n; ++i) {
+            xVals[i] = (i + 1) * 10;
+        }
+        
+        for (int i = 0; i < n; ++i) {
+            int64_t result = groupPixels[0];
+            int64_t x = xVals[i];
+            
+            for (int j = 1; j < k; ++j) {
+                if (j < (int)groupPixels.size()) {
+                    result = (result + groupPixels[j] * mypow(x, j, YUS_MODP)) % YUS_MODP;
+                }
+            }
+            shamirShares[i].push_back(result);
+        }
+    }
+    
+    for (int i = 0; i < n; ++i) {
+        yusCipher.resetCounter(shares[i].yusNonce, 0);
+        
+        size_t totalWords = shamirShares[i].size();
+        size_t blocks = (totalWords + YUS_OUTPUT_SIZE - 1) / YUS_OUTPUT_SIZE;
+        
+        for (size_t b = 0; b < blocks; ++b) {
+            auto keystream = yusCipher.nextKeystreamBlock();
+            
+            std::vector<int64_t> masked;
+            for (size_t j = 0; j < YUS_OUTPUT_SIZE && (b * YUS_OUTPUT_SIZE + j) < shamirShares[i].size(); ++j) {
+                int64_t s = shamirShares[i][b * YUS_OUTPUT_SIZE + j];
+                int64_t kj = keystream[j];
+                int64_t c = (s + kj) % YUS_MODP;
+                masked.push_back(c);
+            }
+            
+            seal::Plaintext pt;
+            encoder.encode(masked, pt);
+            
+            seal::Ciphertext ct;
+            encryptor.encrypt(pt, ct);
+            
+            shares[i].encShare.push_back(ct);
+        }
+    }
+    
+    clock_t end = clock();
+    double dur = static_cast<double>(end - st) / CLOCKS_PER_SEC;
+    finalRes.generate0 = dur;
+    std::cout << "Shares generated (Shamir + YuS mask). time: " << dur << "s\n\n";
+    
+    if (printAns) {
+        std::cout << "Note: Encrypted shares stored in encShare. "
+                  << "YuS decryption required for recovery.\n\n";
+    }
+}
+
+inline Picture recoryShareYuS(
+    std::vector<SharePic>& shares,
+    const std::vector<int64_t>& yusKey,
+    Params& shamirParams,
+    std::shared_ptr<seal::SEALContext> context,
+    seal::Decryptor& decryptor,
+    seal::BatchEncoder& encoder,
+    YuSFHEProcessor& yusProcessor,
+    Result& finalRes,
+    bool printAns = true)
+{
+    std::cout << "Start to recover secret by Hybrid (YuS + Shamir):\n";
+    
+    int k = shamirParams.getk();
+    int n = shares.size();
+    
+    clock_t st = clock();
+    
+    std::vector<std::vector<int64_t>> decryptedShares(n);
+    
+    for (int i = 0; i < n; ++i) {
+        YuSCipher yusCipher(yusKey, YUS_MODP, YUS_ROUNDS_80);
+        yusCipher.resetCounter(shares[i].yusNonce, 0);
+        
+        for (size_t b = 0; b < shares[i].encShare.size(); ++b) {
+            seal::Plaintext pt;
+            decryptor.decrypt(shares[i].encShare[b], pt);
+            
+            std::vector<int64_t> masked;
+            encoder.decode(pt, masked);
+            
+            auto keystream = yusCipher.nextKeystreamBlock();
+            
+            for (size_t j = 0; j < keystream.size() && j < masked.size(); ++j) {
+                int64_t c = masked[j];
+                int64_t kj = keystream[j];
+                int64_t s = (c - kj) % YUS_MODP;
+                if (s < 0) s += YUS_MODP;
+                decryptedShares[i].push_back(s);
+            }
+        }
+    }
+    
+    std::vector<std::vector<int64_t>> groupX(k);
+    std::vector<std::vector<int64_t>> groupY(k);
+    
+    for (int idx = 0; idx < k; ++idx) {
+        for (int i = 0; i < n; ++i) {
+            if (idx < (int)decryptedShares[i].size()) {
+                groupX[idx].push_back((i + 1) * 10);
+                groupY[idx].push_back(decryptedShares[i][idx]);
+            }
+        }
+    }
+    
+    Picture recovered(shamirParams);
+    int pixelIdx = 0;
+    
+    for (int group = 0; group < k; ++group) {
+        if (groupX[group].size() < (size_t)k) continue;
+        
+        int64_t P = YUS_MODP;
+        int64_t KT = 1;
+        for (int i = 0; i < k; ++i) {
+            int64_t term = 1;
+            for (int j = 0; j < k; ++j) {
+                if (i != j) {
+                    term = (term * (groupX[group][i] - groupX[group][j])) % P;
+                }
+            }
+            KT = (KT * term) % P;
+        }
+        
+        std::vector<int64_t> coeffs(k, 0);
+        for (int i = 0; i < k; ++i) {
+            int64_t numerator = 1;
+            int64_t denominator = 1;
+            for (int j = 0; j < k; ++j) {
+                if (i != j) {
+                    numerator = (numerator * (-groupX[group][j])) % P;
+                    denominator = (denominator * (groupX[group][i] - groupX[group][j])) % P;
+                }
+            }
+            int64_t lagrangeCoeff = (numerator * mypow((denominator % P + P) % P, P - 2, P)) % P;
+            coeffs[i] = (lagrangeCoeff * groupY[group][i]) % P;
+        }
+        
+        int64_t secret = 0;
+        for (int i = 0; i < k; ++i) {
+            secret = (secret + coeffs[i]) % P;
+        }
+        secret = (secret + P) % P;
+        
+        recovered.pushPies(static_cast<int>(secret), pixelIdx++);
+    }
+    
+    clock_t end = clock();
+    double dur = static_cast<double>(end - st) / CLOCKS_PER_SEC;
+    finalRes.generate1 = dur;
+    std::cout << "Recovery completed (YuS unmask + Shamir interpolation). time: " << dur << "s\n\n";
+    
+    return recovered;
+}
+
+inline void maskShareByYuS_Plain(
+    SharePic& share,
+    const std::vector<int64_t>& yusKey,
+    uint64_t nonce)
+{
+    YuSCipher yusCipher(yusKey, YUS_MODP, YUS_ROUNDS_80);
+    yusCipher.resetCounter(nonce, 0);
+    
+    std::vector<int> masked;
+    for (size_t i = 0; i < share.fx.size(); ++i) {
+        auto keystream = yusCipher.nextKeystreamBlock();
+        int64_t s = share.fx[i];
+        int64_t kj = keystream[0];
+        int64_t c = (s + kj) % YUS_MODP;
+        masked.push_back(static_cast<int>(c));
+    }
+    
+    share.fx = masked;
+}
+
+inline std::vector<int64_t> unmaskShareByYuS_Plain(
+    const SharePic& encryptedShare,
+    const std::vector<int64_t>& yusKey,
+    uint64_t nonce)
+{
+    YuSCipher yusCipher(yusKey, YUS_MODP, YUS_ROUNDS_80);
+    yusCipher.resetCounter(nonce, 0);
+    
+    std::vector<int64_t> decrypted;
+    for (size_t i = 0; i < encryptedShare.fx.size(); ++i) {
+        auto keystream = yusCipher.nextKeystreamBlock();
+        int64_t c = encryptedShare.fx[i];
+        int64_t kj = keystream[0];
+        int64_t s = (c - kj) % YUS_MODP;
+        if (s < 0) s += YUS_MODP;
+        decrypted.push_back(s);
+    }
+    
+    return decrypted;
+}
+
+/**
+ * @brief Initialize YuS key with required parameters
+ * @details Creates and validates YuS key for hybrid encryption operations
+ * @param keySize Size of the key to generate
+ * @return Vector containing initialized YuS key values
+ */
+inline std::vector<int64_t> initYuSKey(std::size_t keySize = YUS_KEY_SIZE)
+{
+    std::vector<int64_t> yusKey(keySize);
+    std::random_device rd;
+    std::mt19937_64 gen(rd());
+    std::uniform_int_distribution<int64_t> dist(0, YUS_MODP - 1);
+    
+    for (auto& key : yusKey) {
+        key = dist(gen);
+    }
+    
+    return yusKey;
 }

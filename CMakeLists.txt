@@ -77,6 +77,8 @@ target_sources(sis-scheme-main PRIVATE
     src/tools.cpp
     src/mymath.cpp
     src/math_test.cpp
+    src/YuSCipher.cpp
+    src/YuSFHE.cpp
 )
 
 # 包含目录配置

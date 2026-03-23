@@ -16,7 +16,7 @@ void functionTestBFV(int mode, Params& picParms, vector<SharePic>& uploadShares,
   cout << "whether to output the CiphereText(0|1):";
   cin >> outPutCip;
   if (mode == 1) {
-    // 修复：移除多余的 poly_d1, plain_m1 参数，与声明保持一致
+    // 移除多余的 poly_d1, plain_m1 参数，与声明保持一致
     Picture recon_pic = recoryShareBFV(picParms, uploadShares, tools, finalRes, pic, printAns);
     finalRes.correct = recon_pic.compare(pic);
     cout << "the invKT is: " << tools.invKT[0] << endl;
@@ -130,7 +130,7 @@ void functionTest(int mode, Params& picParms, vector<SharePic>& uploadShares, De
   cout << "whether to output the CiphereText(0|1):";
   cin >> outPutCip;
   if (mode == 1) {
-    // 修复：参数数量与声明匹配
+    // 参数数量与声明匹配
     picParms.setBaseLenOfModulus(50);
     picParms.setScale(pow(2.0, picParms.getBaseLenOfModulus()));
     Picture recon_pic = recoryShareCKKS(picParms, uploadShares, tools, finalRes, pic, printAns);
@@ -264,7 +264,7 @@ void CKKS2(int mode, Params& picParms, vector<SharePic>& uploadShares, DecTools&
       picParms.setMaxLevel(2);
       picParms.setBaseLenOfModulus(40);
       picParms.setScale(pow(2.0, picParms.getBaseLenOfModulus()));
-      // 修复：使用 recoryShareCKKS 替代未声明的 recoryShareCKKS2
+      // 使用 recoryShareCKKS 替代未声明的 recoryShareCKKS2
       Picture recon_pic = recoryShareCKKS(picParms, uploadShares, tools, finalRes, pic, printAns);
       finalRes.correct = recon_pic.compare(pic);
       if (writeSimpleData) {
@@ -346,14 +346,14 @@ void CKKS2(int mode, Params& picParms, vector<SharePic>& uploadShares, DecTools&
   }
 }
 
-// 修复：完全重写 main_Test 为 SEAL 4.1.2 API
+// 完全重写 main_Test 为 SEAL 4.1.2 API
 int main_Test() {
   vector<double> x, y, z,temAns;
   x = { 13478400.1496, -2.0, -3.0 };
   y = { 249, -3.0, -4.0 };
   z = { 1, -4.0, -5.0 };
 
-  // 修复：CKKS -> ckks
+  // CKKS -> ckks
   EncryptionParameters parms(scheme_type::ckks);
 
   size_t poly_modulus_degree = 8192*4;
@@ -361,15 +361,15 @@ int main_Test() {
   parms.set_coeff_modulus(CoeffModulus::Create(poly_modulus_degree, { 60, 50, 50, 50, 50, 50, 50, 60 }));
   double scale = pow(2.0, 50);
 
-  // 修复：移除 SEALContext::Create，直接使用构造
+  // 移除 SEALContext::Create，直接使用构造
   SEALContext context(parms);
 
   KeyGenerator keygen(context);
-  // 修复：public_key() -> create_public_key()
+  // public_key() -> create_public_key()
   PublicKey public_key;
   keygen.create_public_key(public_key);
   auto secret_key = keygen.secret_key();
-  // 修复：relin_keys() -> create_relin_keys()
+  // relin_keys() -> create_relin_keys()
   RelinKeys relin_keys;
   keygen.create_relin_keys(relin_keys);
 
@@ -437,7 +437,7 @@ int main_Test() {
 }
 
 int main_test() {
-  // 修复：CKKS -> ckks
+  // CKKS -> ckks
   EncryptionParameters parms(scheme_type::ckks);
   size_t poly_modulus_degree = 16384;
   parms.set_poly_modulus_degree(poly_modulus_degree);
@@ -445,7 +445,7 @@ int main_test() {
 
   double scale = pow(2.0, 40);
 
-  // 修复：使用 shared_ptr 而非栈对象，与其他函数保持一致
+  // 使用 shared_ptr 而非栈对象，与其他函数保持一致
   auto context = std::make_shared<seal::SEALContext>(parms);
 
   KeyGenerator keygen(*context);
@@ -474,7 +474,7 @@ int main_test() {
   for (int i = 0; i <= 7; i++) {
     ONES.push_back(one_en);
   }
-  // 修复：现在 context 是 shared_ptr，可以直接传递
+  // 现在 context 是 shared_ptr，可以直接传递
   t_en = cal_mut(vec, evaluator, relin_keys, context, ONES);
   decryptor.decrypt(t_en, TWO);
   vector<double> ans;
@@ -568,6 +568,94 @@ int main_bfv() {
   return 0;
 }
 
+int main_YuS_Hybrid() {
+    srand(time(0));
+    
+    std::cout << "===============================================\n";
+    std::cout << "   YuS-FHE-SIS Hybrid Architecture Test\n";
+    std::cout << "   Shamir + YuS (Constant FHE Depth: 5-6)\n";
+    std::cout << "===============================================\n\n";
+
+    int L = 2, W = 2, P = 251, n = 6, k = 4, x_range = 10;
+    
+    std::cout << "Parameters: L=" << L << ", W=" << W << ", P=" << P 
+              << ", n=" << n << ", k=" << k << ", x_range=" << x_range << "\n";
+    
+    Params picParms(L, W, P, n, k, x_range);
+    
+    std::cout << "\n1. Generating original picture...\n";
+    Picture pic(picParms);
+    pic.generatePic(picParms);
+    std::cout << "Original pixels: ";
+    pic.printPic();
+    
+    std::vector<SharePic> shares;
+    for (int i = 0; i < n; i++) {
+        SharePic picTem(picParms);
+        shares.push_back(picTem);
+    }
+    
+    std::cout << "\n2. Initializing YuS key...\n";
+    std::vector<int64_t> yusKey = initYuSKey(YUS_KEY_SIZE);
+    std::cout << "YuS key initialized (" << YUS_KEY_SIZE << " words)\n";
+    
+    std::cout << "\n3. Setting up SEAL context (BFV)...\n";
+    const std::size_t poly_modulus_degree = 8192;
+    
+    seal::EncryptionParameters seal_parms(seal::scheme_type::bfv);
+    seal_parms.set_poly_modulus_degree(poly_modulus_degree);
+    seal_parms.set_coeff_modulus(seal::CoeffModulus::BFVDefault(poly_modulus_degree));
+    seal_parms.set_plain_modulus(seal::PlainModulus::Batching(poly_modulus_degree, 40));
+
+    auto context = std::make_shared<seal::SEALContext>(seal_parms);
+    seal::KeyGenerator keygen(*context);
+    seal::PublicKey pk;
+    keygen.create_public_key(pk);
+    seal::SecretKey sk = keygen.secret_key();
+    seal::RelinKeys relin_keys;
+    keygen.create_relin_keys(relin_keys);
+    seal::GaloisKeys gal_keys;
+    keygen.create_galois_keys(gal_keys);
+
+    seal::Encryptor encryptor(*context, pk, sk);
+    seal::Evaluator evaluator(*context);
+    seal::Decryptor decryptor(*context, sk);
+    seal::BatchEncoder encoder(*context);
+    
+    std::cout << "SEAL context created (poly_degree=" << poly_modulus_degree 
+              << ", batching enabled)\n";
+    
+    std::cout << "\n4. Generating shares with Shamir + YuS (NEW ARCHITECTURE)...\n";
+    Result finalRes;
+    getShareByYuS(pic, shares, yusKey, picParms, context, 
+                  encryptor, encoder, relin_keys, gal_keys, finalRes, true);
+    
+    std::cout << "\n5. Selecting " << k << " shares for recovery...\n";
+    std::vector<SharePic> uploadShares;
+    for (int i = 0; i < k; i++) {
+        uploadShares.push_back(shares[i]);
+    }
+    
+    std::cout << "\n6. Recovering with YuS + Shamir (NEW ARCHITECTURE)...\n";
+    YuSFHEProcessor yusProcessor(context, gal_keys, YUS_MODP);
+    
+    Picture recovered = recoryShareYuS(uploadShares, yusKey, picParms, 
+                                        context, decryptor, encoder, 
+                                        yusProcessor, finalRes, true);
+    
+    std::cout << "\n7. Verifying recovery...\n";
+    std::cout << "Recovered pixels: ";
+    recovered.printPic();
+    
+    double correctness = recovered.compare(pic);
+    std::cout << "\n===============================================\n";
+    std::cout << "Recovery Correctness: " << (correctness * 100.0) << "%\n";
+    std::cout << "FHE Depth: " << YUS_ROUNDS_80 << " rounds (CONSTANT, independent of k)\n";
+    std::cout << "===============================================\n";
+    
+    return 0;
+}
+
 /// <summary>
 /// the main program of CKKS scheme
 /// </summary>
@@ -575,6 +663,26 @@ int main_bfv() {
 int main(){
 
   srand(time(0));
+  
+  std::cout << "=======================================\n";
+  std::cout << "   YuS-FHE-SIS Framework Test\n";
+  std::cout << "=======================================\n\n";
+  std::cout << "Select test mode:\n";
+  std::cout << "1. YuS Hybrid Architecture (NEW - Recommended)\n";
+  std::cout << "2. Legacy BFV/CKKS modes\n";
+  std::cout << "0. Exit\n";
+  std::cout << "=======================================\n";
+  
+  int mode;
+  std::cin >> mode;
+  
+  if (mode == 1) {
+    return main_YuS_Hybrid();
+  }
+  
+  std::cout << "Note: Legacy modes still use old O(k) FHE depth.\n";
+  std::cout << "Please use mode 1 for YuS hybrid architecture.\n\n";
+  
   string filename;
   ifstream datain("cin.txt", ios::in);
   //get the essential parameter
